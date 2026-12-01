@@ -36,6 +36,7 @@ CPP_GENERIC_TOOLBOX_FS_STATIC std::string generateCleanFileName(const std::strin
     replaceSubstringInsideInputString(out, " ", "_");
     replaceSubstringInsideInputString(out, "-", "_");
     replaceSubstringInsideInputString(out, "/", "_");
+    replaceSubstringInsideInputString(out, ":", "_");
     replaceSubstringInsideInputString(out, "<", "_");
 
     replaceSubstringInsideInputString(out, ">", "");
