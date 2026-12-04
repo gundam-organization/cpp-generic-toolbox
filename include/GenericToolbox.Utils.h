@@ -13,6 +13,7 @@
 #include "GenericToolbox.String.h"
 #include "GenericToolbox.Os.h"
 
+#include <atomic>
 #include <functional>
 #include <iostream>
 #include <string>
@@ -442,6 +443,11 @@ namespace GenericToolbox{
     // setters
     void setColorBuffer( const std::string &colorBuffer_ ){ cursor.color = colorBuffer_; }
 
+    // A default of zero follows the terminal width, with a fallback of 240.
+    CPP_GENERIC_TOOLBOX_UTILS_INLINE static void setDefaultMaxLineWidth(size_t width_);
+    // Zero uses the shared default.
+    void setMaxLineWidth(size_t width_){ maxLineWidth = width_; }
+
     // main methods
     CPP_GENERIC_TOOLBOX_UTILS_INLINE void reset();
     CPP_GENERIC_TOOLBOX_UTILS_INLINE void fillTable( const std::vector<std::vector<std::string>> &tableLines_ );
@@ -511,6 +517,8 @@ namespace GenericToolbox{
     };
 
   private:
+    CPP_GENERIC_TOOLBOX_UTILS_INLINE static std::atomic<size_t>& defaultMaxLineWidth();
+    size_t maxLineWidth{0};
     TableContent tableContent{};
     StreamBuffer cursor{};
 

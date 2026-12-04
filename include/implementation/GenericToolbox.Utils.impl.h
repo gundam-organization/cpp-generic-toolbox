@@ -245,49 +245,149 @@ CPP_GENERIC_TOOLBOX_UTILS_INLINE void TablePrinter::addTableLine(const std::vect
     tableContent.addLine(colValues_, colorCode_);
   }
 
+CPP_GENERIC_TOOLBOX_UTILS_INLINE std::atomic<size_t>& TablePrinter::defaultMaxLineWidth() {
+    static std::atomic<size_t> width{240};
+    return width;
+  }
+
+CPP_GENERIC_TOOLBOX_UTILS_INLINE void TablePrinter::setDefaultMaxLineWidth(size_t width_) {
+    defaultMaxLineWidth().store(width_);
+  }
+
 CPP_GENERIC_TOOLBOX_UTILS_INLINE std::string TablePrinter::generateTableString() const {
-    std::stringstream ss;
+    if( tableContent.nCols <= 0 ){ return {}; }
 
-    // paving
-    std::vector<size_t> paddingList = tableContent.getPadding();
-
-    struct Separators{ std::string left{}, mid{}, right{}; };
-    auto generateLine = [&](const Separators& sep_, const std::vector<std::string>& colList_={}){
-      std::stringstream out;
-      out << sep_.left;
-      if( colList_.empty() ){
-        for( int iCol = 0 ; iCol < tableContent.nCols-1 ; iCol++ ) {
-          out << repeatString(GT_CHAR_HLINE, static_cast<int>(paddingList[iCol]+2)) << sep_.mid;
-        }
-        out << repeatString(GT_CHAR_HLINE, static_cast<int>(paddingList.back()+2)) << sep_.right;
-      }
-      else{
-        for( int iCol = 0 ; iCol < tableContent.nCols ; iCol++ ){
-          out << " " << padString(colList_[iCol], paddingList[iCol]) << " " << sep_.mid;
-        }
-      }
-      return out.str();
-    };
-
-    // ┌───────────┬───────────────┬──────────────────┐
-    // or
-    // #----------------------------------------------#
-    ss << generateLine({GT_CHAR_LTCORN, GT_CHAR_TTOP, GT_CHAR_RTCORN}) << std::endl;
-
-    // content
-    for( size_t iLine = 0 ; iLine < tableContent.tableLineList.size() ; iLine++ ){
-      if( isIn(iLine, tableContent.separatorPositionList) ){
-        ss << generateLine({GT_CHAR_TRIGHT, GT_CHAR_CROSS, GT_CHAR_TLEFT}) << std::endl;
-      }
-      ss << generateLine({GT_CHAR_VLINE, GT_CHAR_VLINE, GT_CHAR_VLINE}, tableContent.tableLineList[iLine].columnList) << std::endl;
+    size_t lineWidth = maxLineWidth == 0 ? defaultMaxLineWidth().load() : maxLineWidth;
+    if( lineWidth == 0 ){
+      const auto terminalWidth = getTerminalWidth();
+      lineWidth = terminalWidth > 0 ? static_cast<size_t>(terminalWidth) : 240;
     }
 
+    // Scan complete UTF-8 characters and ANSI CSI sequences so wrapping never splits them.
+    const auto visitCell = [](const std::string& cell_, const auto& visit_){
+      for( size_t begin = 0; begin < cell_.size(); ){
+        size_t end = begin + 1;
+        const auto character = static_cast<unsigned char>(cell_[begin]);
+        if( character == '\033' and end < cell_.size() and cell_[end] == '[' ){
+          auto terminator = end + 1;
+          while( terminator < cell_.size() and cell_[terminator] >= ' ' and cell_[terminator] <= '?' ){ ++terminator; }
+          if( terminator < cell_.size() and cell_[terminator] >= '@' and cell_[terminator] <= '~' ){
+            end = terminator + 1;
+            visit_(begin, end, size_t{0});
+            begin = end;
+            continue;
+          }
+        }
+        while( end < cell_.size() and (static_cast<unsigned char>(cell_[end]) & 0xC0) == 0x80 ){ ++end; }
+        visit_(begin, end, size_t{character >= ' ' or character == '\t'});
+        begin = end;
+      }
+    };
 
-    // └───────────┴───────────────┴──────────────────┘
-    // or
-    // #----------------------------------------------#
-    ss << generateLine({GT_CHAR_LBCORN, GT_CHAR_TBOT, GT_CHAR_RBCORN});
+    std::vector<size_t> widths(tableContent.nCols, 0);
+    for( const auto& row : tableContent.tableLineList ){
+      for( size_t col = 0; col < widths.size(); ++col ){
+        const auto& cell = row.columnList[col];
+        size_t width = 0;
+        visitCell(cell, [&](size_t begin_, size_t, size_t width_){
+          if( cell[begin_] == '\n' ){ width = 0; }
+          width += width_;
+          widths[col] = std::max(widths[col], width);
+        });
+      }
+    }
 
+    // Use compact borders on narrow terminals before falling back to the minimum table width.
+    const size_t cellMargin = lineWidth >= 4 * widths.size() + 1 ? 1 : 0;
+    const size_t borderWidth = (2 * cellMargin + 1) * widths.size() + 1;
+    const size_t contentWidth = std::max(lineWidth, borderWidth + widths.size()) - borderWidth;
+    const auto totalWidth = [&](size_t cap_){
+      size_t width = 0;
+      for( auto columnWidth : widths ){ width += std::min(cap_, columnWidth); }
+      return width;
+    };
+    if( totalWidth(std::string::npos) > contentWidth ){
+      // Cap the widest columns first so short labels retain their natural width.
+      size_t low = 1;
+      size_t high = *std::max_element(widths.begin(), widths.end());
+      while( low < high ){
+        const auto mid = low + (high - low + 1) / 2;
+        if( totalWidth(mid) <= contentWidth ){ low = mid; }
+        else{ high = mid - 1; }
+      }
+      size_t remaining = contentWidth - totalWidth(low);
+      for( auto& width : widths ){
+        if( width <= low ){ continue; }
+        width = low;
+        if( remaining > 0 ){
+          ++width;
+          --remaining;
+        }
+      }
+    }
+
+    std::stringstream ss;
+    const auto printBorder = [&](const char* left_, const char* mid_, const char* right_){
+      ss << left_;
+      for( size_t col = 0; col < widths.size(); ++col ){
+        ss << repeatString(GT_CHAR_HLINE, static_cast<int>(widths[col] + 2 * cellMargin));
+        ss << (col + 1 == widths.size() ? right_ : mid_);
+      }
+    };
+
+    struct CellLine{ std::string text{}; size_t width{0}; };
+    printBorder(GT_CHAR_LTCORN, GT_CHAR_TTOP, GT_CHAR_RTCORN);
+    ss << '\n';
+    for( size_t row = 0; row < tableContent.tableLineList.size(); ++row ){
+      if( isIn(row, tableContent.separatorPositionList) ){
+        printBorder(GT_CHAR_TRIGHT, GT_CHAR_CROSS, GT_CHAR_TLEFT);
+        ss << '\n';
+      }
+      std::vector<std::vector<CellLine>> columns(widths.size());
+      size_t height = 1;
+      for( size_t col = 0; col < widths.size(); ++col ){
+        const auto& cell = tableContent.tableLineList[row].columnList[col];
+        auto& lines = columns[col];
+        lines.emplace_back();
+        std::string color;
+        const auto nextLine = [&]{
+          if( not color.empty() ){ lines.back().text += "\033[0m"; }
+          lines.push_back({color, 0});
+        };
+        visitCell(cell, [&](size_t begin_, size_t end_, size_t width_){
+          const char character = cell[begin_];
+          if( character == '\n' ){ nextLine(); return; }
+          if( lines.back().width + width_ > widths[col] ){ nextLine(); }
+          if( character == '\033' and cell[end_ - 1] == 'm' ){
+            const auto code = cell.substr(begin_, end_ - begin_);
+            if( code == "\033[0m" or code == "\033[m" ){ color.clear(); }
+            else{ color += code; }
+          }
+          if( character == '\t' ){ lines.back().text += ' '; }
+          else{ lines.back().text.append(cell, begin_, end_ - begin_); }
+          lines.back().width += width_;
+        });
+        if( not color.empty() ){ lines.back().text += "\033[0m"; }
+        height = std::max(height, lines.size());
+      }
+
+      for( size_t line = 0; line < height; ++line ){
+        ss << GT_CHAR_VLINE;
+        for( size_t col = 0; col < widths.size(); ++col ){
+          const auto& lines = columns[col];
+          if( line < lines.size() ){
+            const auto padding = widths[col] - lines[line].width;
+            const auto leftPadding = lines.size() == 1 ? padding : 0;
+            ss << std::string(cellMargin + leftPadding, ' ') << lines[line].text
+               << std::string(cellMargin + padding - leftPadding, ' ');
+          }
+          else{ ss << std::string(widths[col] + 2 * cellMargin, ' '); }
+          ss << GT_CHAR_VLINE;
+        }
+        ss << '\n';
+      }
+    }
+    printBorder(GT_CHAR_LBCORN, GT_CHAR_TBOT, GT_CHAR_RBCORN);
     return ss.str();
   }
 

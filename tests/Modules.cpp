@@ -95,6 +95,42 @@ int main() try {
   table.setColTitles({"name", "value"});
   table.addTableLine({"alpha", "42"});
   require(table.generateTableString().find("alpha") != std::string::npos, "TablePrinter");
+  GenericToolbox::TablePrinter wrappedTable;
+  wrappedTable.setColTitles({"Name", "Formula"});
+  wrappedTable.addTableLine({"mode", "abcdefghijklmnop"}, "\033[31m");
+  wrappedTable.addSeparatorLine();
+  wrappedTable.addTableLine({"id", "42"});
+  // A shared limit also applies to instances constructed before it was set.
+  GenericToolbox::TablePrinter::setDefaultMaxLineWidth(20);
+  auto lines = GenericToolbox::splitString(wrappedTable.generateTableString(), "\n");
+  require(lines.size() == 8, "wrapped table line count");
+  const auto separator = std::string(GT_CHAR_VLINE);
+  require(lines[3] == separator + " \033[31mmode\033[0m " + separator
+          + " \033[31mabcdefghi\033[0m " + separator, "first line of wrapped row");
+  require(lines[4] == separator + "      " + separator
+          + " \033[31mjklmnop\033[0m   " + separator, "aligned continuation with color");
+  require(lines[5].find(GT_CHAR_CROSS) != std::string::npos, "separator follows entire row");
+  require(lines[6] == separator + "   id " + separator + "        42 " + separator, "following row stays aligned");
+
+  wrappedTable.setMaxLineWidth(40);
+  require(GenericToolbox::getNLines(wrappedTable.generateTableString()) == 7, "per-table width override");
+  GenericToolbox::TablePrinter::setDefaultMaxLineWidth(240);
+
+  GenericToolbox::TablePrinter longTable;
+  longTable.setColTitles({"Variable", "Expression"});
+  longTable.addTableLine({"binned_lrf_category", std::string(500, 'x')});
+  require(GenericToolbox::getNLines(longTable.generateTableString()) == 7, "default width wraps long expressions");
+  longTable.reset();
+  require(longTable.generateTableString().empty(), "empty table");
+
+  GenericToolbox::TablePrinter multilineTable;
+  multilineTable.setMaxLineWidth(5);
+  multilineTable.setColTitles({"A"});
+  multilineTable.addTableLine({"éè\nz"});
+  lines = GenericToolbox::splitString(multilineTable.generateTableString(), "\n");
+  require(lines.size() == 7, "explicit newline and UTF-8 wrapping");
+  require(lines[3] == separator + " é " + separator and lines[4] == separator + " è " + separator
+          and lines[5] == separator + " z " + separator, "whole UTF-8 characters on continuation lines");
   GenericToolbox::AnyType value{42};
   const GenericToolbox::AnyType copy{value};
   require(copy.getValue<int>() == 42, "AnyType copy and template");
